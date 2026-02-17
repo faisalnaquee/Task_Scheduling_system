@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Task Scheduling System</title>
+  <style>
+    :root { color-scheme: light; }
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 24px; }
+    .wrap { max-width: 980px; margin: 0 auto; }
+    h1 { margin: 0 0 6px; }
+    p { margin: 0 0 18px; color: #444; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+    .card { border: 1px solid #ddd; border-radius: 12px; padding: 14px; }
+    label { display:block; font-size: 13px; color:#333; margin: 10px 0 6px; }
+    input { width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 10px; }
+    button { margin-top: 12px; padding: 10px 12px; border: 0; border-radius: 10px; background: #111; color: #fff; cursor: pointer; }
+    button.secondary { background: #f1f1f1; color: #111; border: 1px solid #ddd; }
+    button:disabled { opacity: .6; cursor: not-allowed; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border-bottom: 1px solid #eee; text-align: left; padding: 10px 8px; font-size: 14px; vertical-align: top; }
+    th { font-size: 12px; text-transform: uppercase; color: #666; letter-spacing: .06em; }
+    .row { display:flex; gap:10px; align-items:center; flex-wrap: wrap; }
+    .muted { color:#666; font-size: 13px; }
+    .error { color:#b00020; font-size: 13px; white-space: pre-wrap; }
+    .ok { color:#0b6; font-size: 13px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Task Scheduling System</h1>
+  <p>Mon–Fri schedule, 1 project/day, pick projects to maximize revenue before each deadline.</p>
+
+  <div class="grid">
+    <div class="card">
+      <h2 style="margin:0 0 8px;">Add project</h2>
+      <div class="muted">Deadline is in working days from Monday (example: deadline=3 → must be within Mon–Wed).</div>
+
+      <label for="title">Title</label>
+      <input id="title" placeholder="UI Design for Client A" />
+
+      <label for="deadlineDays">Deadline (days)</label>
+      <input id="deadlineDays" type="number" min="1" step="1" value="3" />
+
+      <label for="revenue">Revenue</label>
+      <input id="revenue" type="number" min="0.01" step="0.01" value="1000" />
+
+      <div class="row">
+        <button id="addBtn">Add</button>
+        <button id="refreshBtn" class="secondary">Refresh list</button>
+      </div>
+      <div id="addMsg" style="margin-top:10px;"></div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content: space-between;">
+        <h2 style="margin:0;">Optimal weekly schedule</h2>
+        <button id="scheduleBtn">Generate</button>
+      </div>
+      <div id="scheduleMeta" class="muted" style="margin:8px 0 10px;"></div>
+      <div id="scheduleOut"></div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:18px;">
+    <div class="row" style="justify-content: space-between;">
+      <h2 style="margin:0;">Projects</h2>
+      <div class="muted">Stored in PostgreSQL via JDBC</div>
+    </div>
+    <div id="projectsOut" style="margin-top:10px;"></div>
+  </div>
+</div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  function money(n) {
+    try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' }).format(Number(n)); }
+    catch { return String(n); }
+  }
+
+  async function api(path, opts) {
+    const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+    const text = await res.text();
+    let json = null;
+    try { json = text ? JSON.parse(text) : null; } catch {}
+    if (!res.ok) {
+      const msg = json ? JSON.stringify(json, null, 2) : text;
+      throw new Error(msg || (`HTTP ${res.status}`));
+    }
+    return json;
+  }
+
+  async function refreshProjects() {
+    const projects = await api('/api/projects');
+    if (!projects.length) {
+      $('projectsOut').innerHTML = '<div class="muted">No projects yet.</div>';
+      return;
+    }
+    $('projectsOut').innerHTML = `
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th><th>Title</th><th>Deadline</th><th>Revenue</th><th>Created</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${projects.map(p => `
+            <tr>
+              <td class="mono">${esc(p.id)}</td>
+              <td>${esc(p.title)}</td>
+              <td>${esc(p.deadlineDays)}</td>
+              <td>${esc(p.revenue)}</td>
+              <td class="muted">${esc(p.createdAt || '')}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
+  async function generateSchedule() {
+    const sched = await api('/api/schedule');
+    $('scheduleMeta').textContent = `Total revenue: ${sched.totalRevenue}`;
+    $('scheduleOut').innerHTML = `
+      <table>
+        <thead>
+          <tr><th>Day</th><th>Scheduled project</th><th>Deadline</th><th>Revenue</th></tr>
+        </thead>
+        <tbody>
+          ${sched.week.map(d => `
+            <tr>
+              <td class="mono">${esc(d.day)}</td>
+              ${d.project ? `
+                <td>${esc(d.project.title)} <span class="muted">(ID ${esc(d.project.id)})</span></td>
+                <td>${esc(d.project.deadlineDays)}</td>
+                <td>${esc(d.project.revenue)}</td>
+              ` : `
+                <td class="muted">—</td><td class="muted">—</td><td class="muted">—</td>
+              `}
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+      <div class="muted" style="margin-top:10px;">
+        Scheduled: ${sched.scheduledProjects.length} / Unscheduled: ${sched.unscheduledProjects.length}
+      </div>
+    `;
+  }
+
+  $('refreshBtn').addEventListener('click', () => refreshProjects().catch(err => {
+    $('projectsOut').innerHTML = `<div class="error">${esc(err.message)}</div>`;
+  }));
+
+  $('addBtn').addEventListener('click', async () => {
+    $('addMsg').innerHTML = '';
+    $('addBtn').disabled = true;
+    try {
+      const body = {
+        title: $('title').value,
+        deadlineDays: Number($('deadlineDays').value),
+        revenue: Number($('revenue').value)
+      };
+      const created = await api('/api/projects', { method: 'POST', body: JSON.stringify(body) });
+      $('addMsg').innerHTML = `<div class="ok">Added project ID <span class="mono">${esc(created.id)}</span>.</div>`;
+      await refreshProjects();
+    } catch (err) {
+      $('addMsg').innerHTML = `<div class="error">${esc(err.message)}</div>`;
+    } finally {
+      $('addBtn').disabled = false;
+    }
+  });
+
+  $('scheduleBtn').addEventListener('click', () => generateSchedule().catch(err => {
+    $('scheduleOut').innerHTML = `<div class="error">${esc(err.message)}</div>`;
+  }));
+
+  // initial load
+  refreshProjects().catch(err => $('projectsOut').innerHTML = `<div class="error">${esc(err.message)}</div>`);
+  generateSchedule().catch(() => {});
+</script>
+</body>
+</html>
+

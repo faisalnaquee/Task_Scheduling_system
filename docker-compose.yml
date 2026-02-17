@@ -1,0 +1,16 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: task-scheduling-postgres
+    environment:
+      POSTGRES_DB: task_scheduling
+      POSTGRES_USER: task_user
+      POSTGRES_PASSWORD: task_pass
+    ports:
+      - "5432:5432"
+    volumes:
+      - task_scheduling_pg:/var/lib/postgresql/data
+
+volumes:
+  task_scheduling_pg:
+
